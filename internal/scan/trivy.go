@@ -9,7 +9,7 @@ import (
 )
 
 func RunTrivy(container docker.Container, prog ui.ProgressManager) error {
-	prog.Start("Trivy scan running...\n")
+	prog.Start("Trivy scan running...")
 
 	output, err := docker.Exec(
 		"run", "--rm",

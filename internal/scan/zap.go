@@ -20,7 +20,7 @@ func RunZap(container docker.Container, prog ui.ProgressManager) error {
 		return err
 	}
 
-	prog.Start("Zap scan running at http://localhost:" + container.Port + "...\n")
+	prog.Start("Zap scan running at http://localhost:" + container.Port + "...")
 
 	_, err = docker.Exec(
 		"run", "--rm",
