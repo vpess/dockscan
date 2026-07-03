@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"fmt"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -14,6 +15,10 @@ type Container struct {
 
 func ContainerInfo(rawLine string) Container {
 	parts := strings.Split(rawLine, "|")
+	if len(parts) < 3 {
+		return Container{Name: "unknown", Image: "unknown", Port: "N/A"}
+	}
+
 	name := parts[0]
 	image := parts[2]
 
@@ -38,14 +43,26 @@ func ContainerInfo(rawLine string) Container {
 }
 
 func Exec(args ...string) ([]byte, error) {
+	cmdStr := "docker " + strings.Join(args, " ")
 	cmd := exec.Command("docker", args...)
-	return cmd.Output()
+	output, err := cmd.Output()
+	if err != nil {
+		var stderr string
+		if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) > 0 {
+			stderr = strings.TrimRight(string(exitErr.Stderr), "\n")
+		}
+		if stderr != "" {
+			return output, fmt.Errorf("%s\n  stderr: %s\n  exit: %w", cmdStr, stderr, err)
+		}
+		return output, fmt.Errorf("%s\n  exit: %w", cmdStr, err)
+	}
+	return output, nil
 }
 
 func ListContainers() ([]Container, error) {
 	list, err := Exec("ps", "--format", "{{.Names}}|{{.Ports}}|{{.Image}}")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	lines := strings.Split(strings.TrimSpace(string(list)), "\n")

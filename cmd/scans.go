@@ -4,6 +4,7 @@ import (
 	"dockscan/internal/docker"
 	"dockscan/internal/scan"
 	"dockscan/internal/ui"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -28,6 +29,8 @@ func selectScan() Action {
 				return action
 			}
 		}
+		fmt.Fprintf(os.Stderr, "⚠️  Unknown scan type '%s'. Available: trivy, zap, full\n", scanFlag)
+		fmt.Fprintln(os.Stderr, "   Showing interactive menu.")
 	}
 
 	var labels []string

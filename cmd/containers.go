@@ -10,7 +10,8 @@ import (
 func selectContainer() docker.Container {
 	containers, err := docker.ListContainers()
 	if err != nil {
-		fmt.Printf("❌ Error to list containers: %v\n", err)
+		fmt.Fprintf(os.Stderr, "❌ Unable to list containers: %v\n", err)
+		fmt.Fprintln(os.Stderr, "   Check that Docker is running and accessible.")
 		os.Exit(1)
 	}
 
@@ -20,11 +21,19 @@ func selectContainer() docker.Container {
 				return container
 			}
 		}
-		fmt.Printf("⚠️  Container '%s' not found.\n", containerFlag)
+		fmt.Fprintf(os.Stderr, "⚠️  Container '%s' not found.\n", containerFlag)
+		if len(containers) > 0 {
+			fmt.Fprintln(os.Stderr, "   Available containers:")
+			for _, c := range containers {
+				fmt.Fprintf(os.Stderr, "   - %s  (image: %s, port: %s)\n", c.Name, c.Image, c.Port)
+			}
+		}
+		os.Exit(1)
 	}
 
 	if len(containers) == 0 {
-		fmt.Println("⚠️  No running containers found. Try again.")
+		fmt.Fprintln(os.Stderr, "⚠️  No running containers found.")
+		fmt.Fprintln(os.Stderr, "   Start a container first, or check if Docker is running.")
 		os.Exit(0)
 	}
 

@@ -21,17 +21,17 @@ func RunTrivy(container docker.Container, prog ui.ProgressManager) error {
 		"--template", "@/contrib/html.tpl",
 	)
 	if err != nil {
-		return fmt.Errorf("\nFailed to run Trivy: %w", err)
+		return fmt.Errorf("Trivy scan failed for image '%s': %w", container.Image, err)
 	}
 
 	reportFile, err := report.NewReportFile("trivy-report-" + container.Name)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create Trivy report file: %w", err)
 	}
 
 	err = os.WriteFile(reportFile, output, 0644)
 	if err != nil {
-		return fmt.Errorf("\nFailed to save Trivy report: %w", err)
+		return fmt.Errorf("failed to write Trivy report to '%s': %w", reportFile, err)
 	}
 
 	prog.Stop(fmt.Sprintf("Trivy report created: %s\n", reportFile))
