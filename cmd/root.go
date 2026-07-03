@@ -30,7 +30,7 @@ func init() {
 		fmt.Fprintf(os.Stderr, "  dockscan [flags]\n\n")
 
 		fmt.Fprintf(os.Stderr, "OPTIONS:\n")
-		fmt.Fprintf(os.Stderr, "  -c, --container string   Name of the targeted container\n")
+		fmt.Fprintf(os.Stderr, "  -c, --container string   Image of the targeted container (e.g., 'nginx:latest')\n")
 		fmt.Fprintf(os.Stderr, "  -s, --scan string        Scan type (trivy, zap, full)\n")
 		fmt.Fprintf(os.Stderr, "  -q, --quiet              Run in quiet mode (no output)\n")
 		fmt.Fprintf(os.Stderr, "  -h, --help               Show this help message\n\n")
@@ -51,9 +51,9 @@ func init() {
 }
 
 func Root() {
-	ui.ClearTerminal()
-	
 	flag.Parse()
+
+	ui.ClearTerminal()
 
 	if !quietFlag {
 		fmt.Println("🐋 Welcome to dockscan!")
@@ -75,7 +75,7 @@ func Root() {
 	}
 
 	if err := selectedAction.Run(container, progress); err != nil {
-		fmt.Printf("❌ Error during execution: %v\n", err)
+		fmt.Fprintf(os.Stderr, "❌ %s on '%s' failed:\n  %v\n", selectedAction.Label, container.Name, err)
 		return
 	}
 
