@@ -1,17 +1,33 @@
 package docker
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
 
-type Container struct {
-	Name  string
-	Port  string
-	Image string
+type QualityGateError struct {
+	Output []byte
 }
+
+func (e *QualityGateError) Error() string {
+	return "Quality Gate FAILED"
+}
+
+type Container struct {
+	Name      string
+	Port      string
+	Image     string
+	SourceDir string
+}
+
+var formatParamStr string = "--format"
+var propsFileNameStr string = "sonar-project.properties"
 
 func ContainerInfo(rawLine string) Container {
 	parts := strings.Split(rawLine, "|")
@@ -43,24 +59,29 @@ func ContainerInfo(rawLine string) Container {
 }
 
 func Exec(args ...string) ([]byte, error) {
-	cmdStr := "docker " + strings.Join(args, " ")
 	cmd := exec.Command("docker", args...)
 	output, err := cmd.Output()
 	if err != nil {
-		var stderr string
-		if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) > 0 {
-			stderr = strings.TrimRight(string(exitErr.Stderr), "\n")
+		cmdStr := "docker " + strings.Join(args, " ")
+
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if exitErr.ExitCode() == 3 {
+				return output, &QualityGateError{Output: output}
+			}
+			stderr := strings.TrimRight(string(exitErr.Stderr), "\n")
+			if stderr != "" {
+				return output, fmt.Errorf("%s\n  stderr: %s\n  exit: %w", cmdStr, stderr, err)
+			}
 		}
-		if stderr != "" {
-			return output, fmt.Errorf("%s\n  stderr: %s\n  exit: %w", cmdStr, stderr, err)
-		}
+
 		return output, fmt.Errorf("%s\n  exit: %w", cmdStr, err)
 	}
 	return output, nil
 }
 
 func ListContainers() ([]Container, error) {
-	list, err := Exec("ps", "--format", "{{.Names}}|{{.Ports}}|{{.Image}}")
+	list, err := Exec("ps", formatParamStr, "{{.Names}}|{{.Ports}}|{{.Image}}")
 	if err != nil {
 		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
@@ -76,4 +97,45 @@ func ListContainers() ([]Container, error) {
 	}
 
 	return result, nil
+}
+
+func GetContainerSourceDir(container Container) (string, error) {
+	// 1. Try compose project working_dir label
+	out, err := Exec("inspect", container.Name, formatParamStr, "{{json .Config.Labels}}")
+	if err == nil {
+		var labels map[string]string
+		if err := json.Unmarshal(out, &labels); err == nil {
+			if wd, ok := labels["com.docker.compose.project.working_dir"]; ok {
+				if _, err := os.Stat(filepath.Join(wd, propsFileNameStr)); err == nil {
+					return wd, nil
+				}
+			}
+		}
+	}
+
+	// 2. Try bind mounts
+	out, err = Exec("inspect", container.Name, formatParamStr, "{{json .Mounts}}")
+	if err == nil {
+		var mounts []struct {
+			Type   string `json:"Type"`
+			Source string `json:"Source"`
+		}
+		if err := json.Unmarshal(out, &mounts); err == nil {
+			for _, m := range mounts {
+				if m.Type == "bind" {
+					if _, err := os.Stat(filepath.Join(m.Source, propsFileNameStr)); err == nil {
+						return m.Source, nil
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Fallback: CWD
+	cwd, _ := os.Getwd()
+	if _, err := os.Stat(filepath.Join(cwd, propsFileNameStr)); err == nil {
+		return cwd, nil
+	}
+
+	return "", fmt.Errorf("sonar-project.properties not found for container '%s'", container.Name)
 }

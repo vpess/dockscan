@@ -8,6 +8,9 @@ import (
 )
 
 func RunFullScan(container docker.Container, prog ui.ProgressManager) error {
+	if err := RunSonar(container, prog); err != nil {
+		fmt.Fprintf(os.Stderr, "  ⚠️  SonarQube scan failed (continuing): %v\n", err)
+	}
 	if err := RunTrivy(container, prog); err != nil {
 		fmt.Fprintf(os.Stderr, "  ⚠️  Trivy scan failed (continuing): %v\n", err)
 	}

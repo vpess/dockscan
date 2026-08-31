@@ -20,7 +20,7 @@ USAGE:
 
 OPTIONS:
   -c, --container string   Image of the targeted container (e.g., 'nginx:latest')
-  -s, --scan string        Scan type (trivy, zap, full)
+  -s, --scan string        Scan type(s), comma-separated (sonar, trivy, zap, full)
   -q, --quiet              Run in quiet mode (no output)
   -h, --help               Show this help message
 
@@ -31,6 +31,7 @@ AVAILABLE SCANS:
 
 EXAMPLES:
   $ dockscan -c my_container -s trivy    # CLI modeflags
+  $ dockscan -c my_container -s trivy,zap  # Multiple scans
   $ dockscan                             # Interactive mode (menu)
 
 LEARN MORE:
@@ -38,6 +39,42 @@ LEARN MORE:
   https://github.com/vpess/dockscan
 
 ```
+
+## 🔎 SonarQube
+
+Dockscan runs the following command to perform a quality and security code scan using SonarQube:
+
+```docker
+docker run --rm \
+  -e SONAR_HOST_URL="host_address" \
+  -e SONAR_TOKEN="user_token" \
+  -v "project_dir:/usr/src" \
+  sonarsource/sonar-scanner-cli:latest \
+  #other scan arguments are passed through sonar-project.properties.
+```
+
+The project directory must have a file named `sonar-project.properties` with the following content:
+
+```
+#must-have arguments
+sonar.host.url=host_address
+sonar.token=user_token (generate at host_address/account/security)
+sonar.projectKey=go to "Project Information" on the related project
+sonar.projectName=project name or title
+sonar.sourceEncoding=UTF-8
+
+#recommended scan arguments
+sonar.sources=src
+sonar.tests=src
+sonar.test.inclusions=**/*.spec.ts,**/*.test.ts
+
+sonar.exclusions=**/node_modules/**,**/dist/**,**/*.html,**/cypress/**,**/*.spec.ts,**/*.test.ts
+sonar.typescript.tsconfigPath=tsconfig.json
+
+sonar.qualitygate.wait=true
+```
+
+More details about project setup at SonarQube can be found in its [official documentation](https://docs.sonarsource.com/sonarqube-server/latest/analyzing-source-code/scanners/sonarscanner/).
 
 ## 🛡️ Trivy
 
