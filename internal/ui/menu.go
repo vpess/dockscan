@@ -31,18 +31,6 @@ func SelectMenu(label string, options []string) (int, string) {
 	return idx, result
 }
 
-// groupOf returns the index of the group containing i, or -1.
-func groupOf(groups [][]int, i int) int {
-	for gi, group := range groups {
-		for _, m := range group {
-			if m == i {
-				return gi
-			}
-		}
-	}
-	return -1
-}
-
 func inOrder(order []int, idx int) bool {
 	for _, o := range order {
 		if o == idx {
@@ -61,6 +49,104 @@ func removeIdx(order []int, idx int) []int {
 	return order
 }
 
+// isGroupHead reports whether idx is the head of a group and returns its index.
+func isGroupHead(groups [][]int, idx int) (int, bool) {
+	for gi, group := range groups {
+		if len(group) > 0 && group[0] == idx {
+			return gi, true
+		}
+	}
+	return -1, false
+}
+
+// groupChecked reports whether every member after the head is selected.
+func groupChecked(selected []bool, group []int) bool {
+	for _, m := range group[1:] {
+		if !selected[m] {
+			return false
+		}
+	}
+	return true
+}
+
+func formatMenuItem(opt string, checked bool) string {
+	mark := " "
+	if checked {
+		mark = "x"
+	}
+	return fmt.Sprintf("[%s] %s", mark, opt)
+}
+
+func buildMenuItems(options []string, selected []bool, doneIdx, exitIdx int, groups [][]int) []string {
+	items := make([]string, len(options))
+
+	for i, opt := range options {
+		if i == doneIdx || i == exitIdx {
+			items[i] = opt
+			continue
+		}
+
+		checked := selected[i]
+		if gi, ok := isGroupHead(groups, i); ok {
+			checked = groupChecked(selected, groups[gi])
+		}
+		items[i] = formatMenuItem(opt, checked)
+	}
+
+	return items
+}
+
+func runMultiSelect(label string, items []string, cursorPosition int) (int, error) {
+	prompt := promptui.Select{
+		Label:        label,
+		Items:        items,
+		Size:         len(items),
+		Templates:    templates(),
+		HideSelected: true,
+		CursorPos:    cursorPosition,
+	}
+
+	idx, _, err := prompt.Run()
+	return idx, err
+}
+
+func handleMenuError(err error) {
+	if err != nil {
+		fmt.Println("\n👋 Leaving...")
+		os.Exit(0)
+	}
+}
+
+// toggleGroup checks or unchecks every member of the group, keeping the
+// selection order in sync. It returns the new checked state of the group.
+func toggleGroup(selected []bool, order *[]int, group []int) bool {
+	checked := !groupChecked(selected, group)
+
+	for _, m := range group[1:] {
+		selected[m] = checked
+		if checked {
+			if !inOrder(*order, m) {
+				*order = append(*order, m)
+			}
+		} else {
+			*order = removeIdx(*order, m)
+		}
+	}
+
+	return checked
+}
+
+func toggleOption(selected []bool, order *[]int, idx int) {
+	if selected[idx] {
+		selected[idx] = false
+		*order = removeIdx(*order, idx)
+		return
+	}
+
+	selected[idx] = true
+	*order = append(*order, idx)
+}
+
 // MultiSelectMenu shows a checkbox-style menu. options[doneIdx] finishes the
 // loop and returns the indices that were toggled on, in selection order.
 // Selecting options[exitIdx] exits the app. Groups link indices together: the
@@ -70,47 +156,14 @@ func removeIdx(order []int, idx int) []int {
 func MultiSelectMenu(label string, options []string, doneIdx, exitIdx int, groups [][]int) ([]int, error) {
 	selected := make([]bool, len(options))
 	var order []int
-
-	groupChecked := func(gi int) bool {
-		for _, m := range groups[gi][1:] {
-			if !selected[m] {
-				return false
-			}
-		}
-		return true
-	}
+	cursorPosition := 0
 
 	for {
-		items := make([]string, len(options))
-		for i, opt := range options {
-			if i == doneIdx || i == exitIdx {
-				items[i] = opt
-				continue
-			}
-			checked := selected[i]
-			if gi := groupOf(groups, i); gi >= 0 && groups[gi][0] == i {
-				checked = groupChecked(gi)
-			}
-			mark := " "
-			if checked {
-				mark = "x"
-			}
-			items[i] = fmt.Sprintf("[%s] %s", mark, opt)
-		}
+		items := buildMenuItems(options, selected, doneIdx, exitIdx, groups)
+		idx, err := runMultiSelect(label, items, cursorPosition)
+		handleMenuError(err)
 
-		prompt := promptui.Select{
-			Label:        label,
-			Items:        items,
-			Size:         len(items),
-			Templates:    templates(),
-			HideSelected: true,
-		}
-
-		idx, _, err := prompt.Run()
-		if err != nil {
-			fmt.Println("\n👋 Leaving...")
-			os.Exit(0)
-		}
+		cursorPosition = idx
 
 		if idx == exitIdx {
 			os.Exit(0)
@@ -120,27 +173,13 @@ func MultiSelectMenu(label string, options []string, doneIdx, exitIdx int, group
 			return order, nil
 		}
 
-		if gi := groupOf(groups, idx); gi >= 0 && groups[gi][0] == idx {
-			check := !groupChecked(gi)
-			for _, m := range groups[gi][1:] {
-				selected[m] = check
-				if check {
-					if !inOrder(order, m) {
-						order = append(order, m)
-					}
-				} else {
-					order = removeIdx(order, m)
-				}
+		if gi, ok := isGroupHead(groups, idx); ok {
+			if toggleGroup(selected, &order, groups[gi]) {
+				cursorPosition = doneIdx
 			}
 			continue
 		}
 
-		if selected[idx] {
-			selected[idx] = false
-			order = removeIdx(order, idx)
-		} else {
-			selected[idx] = true
-			order = append(order, idx)
-		}
+		toggleOption(selected, &order, idx)
 	}
 }

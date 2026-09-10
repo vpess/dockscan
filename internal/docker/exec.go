@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,11 +59,11 @@ func ContainerInfo(rawLine string) Container {
 	}
 }
 
-func Exec(args ...string) ([]byte, error) {
-	cmd := exec.Command("docker", args...)
+func ExecContext(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
 	output, err := cmd.Output()
 	if err != nil {
-		cmdStr := "docker " + strings.Join(args, " ")
+		command := "docker " + strings.Join(args, " ")
 
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -71,13 +72,17 @@ func Exec(args ...string) ([]byte, error) {
 			}
 			stderr := strings.TrimRight(string(exitErr.Stderr), "\n")
 			if stderr != "" {
-				return output, fmt.Errorf("%s\n  stderr: %s\n  exit: %w", cmdStr, stderr, err)
+				return output, fmt.Errorf("%s failed: %s: %w", command, stderr, err)
 			}
 		}
 
-		return output, fmt.Errorf("%s\n  exit: %w", cmdStr, err)
+		return output, fmt.Errorf("%s failed: %w", command, err)
 	}
 	return output, nil
+}
+
+func Exec(args ...string) ([]byte, error) {
+	return ExecContext(context.Background(), args...)
 }
 
 func ListContainers() ([]Container, error) {
@@ -137,5 +142,5 @@ func GetContainerSourceDir(container Container) (string, error) {
 		return cwd, nil
 	}
 
-	return "", fmt.Errorf("sonar-project.properties not found for container '%s'", container.Name)
+	return "", fmt.Errorf("%s not found for container '%s'", propsFileNameStr, container.Name)
 }

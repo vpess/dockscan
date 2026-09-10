@@ -2,6 +2,7 @@ package scan
 
 import (
 	"bufio"
+	"context"
 	"dockscan/internal/docker"
 	"dockscan/internal/ui"
 	"errors"
@@ -41,35 +42,47 @@ func parseSonarProperties(filePath string) (map[string]string, error) {
 	return props, nil
 }
 
-func RunSonar(container docker.Container, prog ui.ProgressManager) error {
+func RunSonar(ctx context.Context, container docker.Container, prog ui.ProgressManager) error {
 	sourceDir, err := docker.GetContainerSourceDir(container)
 	if err != nil {
-		return fmt.Errorf("SonarQube: %w", err)
+		scanErr := scanFailed(scanSonar, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
-	propertiesPath := filepath.Join(sourceDir, "sonar-project.properties")
+	propertiesPath := filepath.Join(sourceDir, sonarPropertiesFile)
 	if _, err := os.Stat(propertiesPath); os.IsNotExist(err) {
-		return fmt.Errorf("sonar-project.properties not found at %s", propertiesPath)
+		scanErr := configFileMissing(sonarPropertiesFile, propertiesPath)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	props, err := parseSonarProperties(propertiesPath)
 	if err != nil {
-		return fmt.Errorf("failed to parse sonar-project.properties: %w", err)
+		scanErr := configParseFailed(sonarPropertiesFile, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	sonarHostURL, ok := props["sonar.host.url"]
 	if !ok || sonarHostURL == "" {
-		return fmt.Errorf("sonar.host.url not found in sonar-project.properties")
+		scanErr := missingProperty("sonar.host.url", sonarPropertiesFile)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	sonarToken, ok := props["sonar.token"]
 	if !ok || sonarToken == "" {
-		return fmt.Errorf("sonar.token not found in sonar-project.properties")
+		scanErr := missingProperty("sonar.token", sonarPropertiesFile)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	projectKey, ok := props["sonar.projectKey"]
 	if !ok || projectKey == "" {
-		return fmt.Errorf("sonar.projectKey not found in sonar-project.properties")
+		scanErr := missingProperty("sonar.projectKey", sonarPropertiesFile)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	dashboardURL := fmt.Sprintf("%v/dashboard?id=%s", sonarHostURL, projectKey)
@@ -90,7 +103,7 @@ func RunSonar(container docker.Container, prog ui.ProgressManager) error {
 	}
 	args = append(args, sonarArgs...)
 
-	_, err = docker.Exec(args...)
+	_, err = docker.ExecContext(ctx, args...)
 
 	if err != nil {
 		var qg *docker.QualityGateError
@@ -101,7 +114,9 @@ func RunSonar(container docker.Container, prog ui.ProgressManager) error {
 			))
 			return nil
 		}
-		return fmt.Errorf("SonarQube scan failed: %w", err)
+		scanErr := scanFailed(scanSonar, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	prog.Stop(fmt.Sprintf(

@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"context"
 	"dockscan/internal/docker"
 	"dockscan/internal/report"
 	"dockscan/internal/ui"
@@ -8,10 +9,10 @@ import (
 	"os"
 )
 
-func RunTrivy(container docker.Container, prog ui.ProgressManager) error {
+func RunTrivy(ctx context.Context, container docker.Container, prog ui.ProgressManager) error {
 	prog.Start("Trivy scan running...")
 
-	output, err := docker.Exec(
+	output, err := docker.ExecContext(ctx,
 		"run", "--rm",
 		"-v", "/var/run/docker.sock:/var/run/docker.sock",
 		"aquasec/trivy:latest",
@@ -21,17 +22,23 @@ func RunTrivy(container docker.Container, prog ui.ProgressManager) error {
 		"--template", "@/contrib/html.tpl",
 	)
 	if err != nil {
-		return fmt.Errorf("Trivy scan failed for image '%s': %w", container.Image, err)
+		scanErr := scanFailedForImage(scanTrivy, container.Image, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	reportFile, err := report.NewReportFile("trivy-report-" + container.Name)
 	if err != nil {
-		return fmt.Errorf("failed to create Trivy report file: %w", err)
+		scanErr := reportCreateFailed(scanTrivy, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	err = os.WriteFile(reportFile, output, 0644)
 	if err != nil {
-		return fmt.Errorf("failed to write Trivy report to '%s': %w", reportFile, err)
+		scanErr := reportWriteFailed(scanTrivy, reportFile, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	prog.Stop(fmt.Sprintf("Trivy report created: %s\n", reportFile))

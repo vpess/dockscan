@@ -21,24 +21,53 @@ USAGE:
 OPTIONS:
   -c, --container string   Image of the targeted container (e.g., 'nginx:latest')
   -s, --scan string        Scan type(s), comma-separated (sonar, trivy, zap, full)
+  -p, --parallel           Run multiple scans concurrently
   -q, --quiet              Run in quiet mode (no output)
   -h, --help               Show this help message
 
 AVAILABLE SCANS:
+  sonar      Static code analysis using SonarQube
   trivy      Vulnerability scan (Static Analysis) using Trivy
   zap        Web application security scan (DAST) using OWASP ZAP
   full       Run all available scans sequentially
 
 EXAMPLES:
-  $ dockscan -c my_container -s trivy    # CLI modeflags
+  $ dockscan -c my_container -s trivy      # CLI modeflags
   $ dockscan -c my_container -s trivy,zap  # Multiple scans
-  $ dockscan                             # Interactive mode (menu)
+  $ dockscan -c my_container -s full -p    # All scans in parallel
+  $ dockscan                               # Interactive mode (menu)
 
 LEARN MORE:
   Full documentation and source code available at:
   https://github.com/vpess/dockscan
 
 ```
+
+## Parallel scans
+
+When more than one scan is selected, Dockscan can run them concurrently (one
+goroutine per scan) to reduce total execution time. Parallel mode is opt-in:
+
+- **CLI:** pass `--parallel` (or `-p`). Example: `dockscan -c app -s trivy,zap -p`.
+  Using `-s full -p` expands the full scan into its three scans running in parallel.
+- **Interactive:** after selecting two or more scans, you are asked whether to run
+  them in parallel or sequentially.
+- A single selected scan always runs sequentially, even with `-p`.
+- In non-TTY terminals, CI, or quiet mode (`-q`), the multi-line animated spinner
+  falls back to serialized plain logs (quiet mode stays silent).
+
+The parallel spinner shows one line per scan, in the style of `apt update`:
+
+```
+ ⣾ 📊 SonarQube scan running...
+ ⣷ 🕋 Trivy scan running...
+ ⣯ ⚡ Zap scan running at http://localhost:8080...
+```
+
+Each line switches to a final `✔`/`✖` state when the scan completes. A summary is
+printed at the end. If a scan fails, the others still run to completion. Pressing
+`Ctrl+C` cancels the `docker` client processes (containers started with `--rm`
+may need to be removed manually).
 
 ## 🔎 SonarQube
 

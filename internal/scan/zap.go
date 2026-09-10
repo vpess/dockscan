@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"context"
 	"dockscan/internal/docker"
 	"dockscan/internal/report"
 	"dockscan/internal/ui"
@@ -9,20 +10,24 @@ import (
 	"strings"
 )
 
-func RunZap(container docker.Container, prog ui.ProgressManager) error {
+func RunZap(ctx context.Context, container docker.Container, prog ui.ProgressManager) error {
 	wd, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("ZAP scan: failed to get working directory: %w", err)
+		scanErr := scanFailed(scanZap, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	reportFile, err := report.NewReportFile("zap-report-" + container.Name)
 	if err != nil {
-		return fmt.Errorf("failed to create ZAP report file: %w", err)
+		scanErr := reportCreateFailed(scanZap, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	prog.Start("Zap scan running at http://localhost:" + container.Port + "...")
 
-	_, err = docker.Exec(
+	_, err = docker.ExecContext(ctx,
 		"run", "--rm",
 		"-v", fmt.Sprintf("%s:/zap/wrk/:rw", wd),
 		"--network=host",
@@ -35,15 +40,16 @@ func RunZap(container docker.Container, prog ui.ProgressManager) error {
 		if strings.Contains(err.Error(), "exit status 2") {
 			// Exit code 2: vulnerabilities found — expected from ZAP, not an error
 		} else {
-			return fmt.Errorf("ZAP scan failed for '%s' on port %s: %w",
-				container.Name, container.Port, err)
+			scanErr := scanFailedForTarget(scanZap, container.Name, container.Port, err)
+			prog.Fail(scanErr.Error())
+			return scanErr
 		}
 	}
 
 	if _, err := os.Stat(reportFile); err != nil {
-		return fmt.Errorf("ZAP report expected at '%s' was not created.\n"+
-			"  Verify the target at http://localhost:%s is reachable.",
-			reportFile, container.Port)
+		scanErr := reportMissing(scanZap, reportFile, "http://localhost:"+container.Port)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	prog.Stop(fmt.Sprintf("Zap report created: %s\n", reportFile))

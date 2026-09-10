@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"dockscan/internal/docker"
 	"dockscan/internal/scan"
 	"dockscan/internal/ui"
@@ -12,10 +13,10 @@ import (
 type Action struct {
 	Label   string
 	IsQuiet bool
-	Run     func(container docker.Container, prog ui.ProgressManager) error
+	Run     func(ctx context.Context, container docker.Container, prog ui.ProgressManager) error
 }
 
-func selectScans() []Action {
+func selectScans() ([]Action, bool) {
 	actions := []Action{
 		{Label: "🔬 Full scan", IsQuiet: false, Run: scan.RunFullScan},
 		{Label: "📊 SonarQube scan", IsQuiet: false, Run: scan.RunSonar},
@@ -25,12 +26,24 @@ func selectScans() []Action {
 
 	if scanFlag != "" {
 		if queue := scansFromFlag(actions); len(queue) > 0 {
-			return queue
+			return queue, false
 		}
 		fmt.Fprintln(os.Stderr, "   Showing interactive menu.")
 	}
 
-	return interactiveScans(actions)
+	return interactiveScans(actions), true
+}
+
+func expandFullScanIfNeeded(actions []Action, wantParallel bool) []Action {
+	if !wantParallel || len(actions) != 1 || actions[0].Label != "🔬 Full scan" {
+		return actions
+	}
+
+	return []Action{
+		{Label: "📊 SonarQube scan", IsQuiet: false, Run: scan.RunSonar},
+		{Label: "🕋 Trivy scan", IsQuiet: false, Run: scan.RunTrivy},
+		{Label: "⚡ Zap scan", IsQuiet: false, Run: scan.RunZap},
+	}
 }
 
 func scansFromFlag(actions []Action) []Action {

@@ -10,7 +10,7 @@ import (
 func selectContainer() docker.Container {
 	containers, err := docker.ListContainers()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "❌ Unable to list containers: %v\n", err)
+		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
 		fmt.Fprintln(os.Stderr, "   Check that Docker is running and accessible.")
 		os.Exit(1)
 	}
