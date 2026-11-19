@@ -1,6 +1,9 @@
 package cmd
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func testActions() []Action {
 	return []Action{
@@ -14,7 +17,7 @@ func testActions() []Action {
 func TestExpandFullScanIfNeeded(t *testing.T) {
 	full := []Action{{Label: "🔬 Full scan"}}
 
-	expanded := expandFullScanIfNeeded(full, true)
+	expanded := expandFullScanIfNeeded(full)
 	if len(expanded) != 3 {
 		t.Fatalf("expected full scan expanded into 3 actions, got %d", len(expanded))
 	}
@@ -28,18 +31,43 @@ func TestExpandFullScanIfNeeded(t *testing.T) {
 		}
 	}
 
-	if got := expandFullScanIfNeeded(full, false); len(got) != 1 {
-		t.Errorf("sequential mode must not expand full scan, got %d actions", len(got))
-	}
-
-	multiple := testActions()
-	if got := expandFullScanIfNeeded(multiple, true); len(got) != len(multiple) {
-		t.Errorf("multiple actions must not be expanded, got %d", len(got))
+	mixed := []Action{{Label: "🕋 Trivy scan"}, {Label: "🔬 Full scan"}}
+	if got := expandFullScanIfNeeded(mixed); len(got) != 3 || got[0].Label != "🕋 Trivy scan" {
+		t.Errorf("full scan must expand without duplicating selected scans, got %+v", got)
 	}
 
 	single := []Action{{Label: "🕋 Trivy scan"}}
-	if got := expandFullScanIfNeeded(single, true); len(got) != 1 || got[0].Label != "🕋 Trivy scan" {
+	if got := expandFullScanIfNeeded(single); len(got) != 1 || got[0].Label != "🕋 Trivy scan" {
 		t.Errorf("single non-full action must be returned unchanged")
+	}
+}
+
+func TestScanMenuShortcuts(t *testing.T) {
+	shortcuts := scanMenuShortcuts()
+
+	want := map[rune][]int{
+		's': {1},
+		't': {2},
+		'z': {3},
+		'2': {1, 2},
+	}
+	for key, indices := range want {
+		shortcut, ok := shortcuts[key]
+		if !ok {
+			t.Fatalf("missing shortcut %q", key)
+		}
+		if !reflect.DeepEqual(shortcut.Indices, indices) {
+			t.Errorf("shortcut %q: expected indices %v, got %v", key, indices, shortcut.Indices)
+		}
+	}
+
+	if !shortcuts['2'].Exclusive || !shortcuts['2'].MoveToConfirm {
+		t.Error("shortcut '2' must replace the selection and move to Confirm")
+	}
+	for _, key := range []rune{'s', 't', 'z'} {
+		if shortcuts[key].Exclusive || shortcuts[key].MoveToConfirm {
+			t.Errorf("shortcut %q must only toggle its scan", key)
+		}
 	}
 }
 
@@ -69,5 +97,17 @@ func TestScansFromFlag(t *testing.T) {
 	scanFlag = ""
 	if got := scansFromFlag(actions); len(got) != 0 {
 		t.Fatalf("empty flag must yield no actions, got %+v", got)
+	}
+}
+
+func TestOnlySonarRequested(t *testing.T) {
+	defer func(old string) { scanFlag = old }(scanFlag)
+
+	cases := map[string]bool{"sonar": true, "Sonar, sonar": true, "": false, "sonar,trivy": false, "full": false}
+	for flagValue, want := range cases {
+		scanFlag = flagValue
+		if got := onlySonarRequested(); got != want {
+			t.Errorf("scan=%q: expected %v, got %v", flagValue, want, got)
+		}
 	}
 }

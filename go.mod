@@ -4,9 +4,12 @@ go 1.22.2
 
 require github.com/fatih/color v1.18.0
 
-require golang.org/x/term v0.1.0
+require (
+	golang.org/x/term v0.1.0
+	gopkg.in/yaml.v3 v3.0.1
+)
 
-require github.com/chzyer/readline v0.0.0-20180603132655-2972be24d48e // indirect
+require github.com/chzyer/readline v0.0.0-20180603132655-2972be24d48e
 
 require (
 	github.com/briandowns/spinner v1.23.2

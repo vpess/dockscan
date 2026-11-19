@@ -31,6 +31,10 @@ func uniqueTimestamp() string {
 }
 
 func NewReportFile(prefix string) (string, error) {
+	return NewReportFileExt(prefix, "html")
+}
+
+func NewReportFileExt(prefix, ext string) (string, error) {
 	reportsDir := "dockscan-reports"
 
 	if err := os.MkdirAll(reportsDir, 0755); err != nil {
@@ -38,7 +42,7 @@ func NewReportFile(prefix string) (string, error) {
 	}
 
 	safePrefix := strings.ReplaceAll(prefix, "/", "-")
-	name := fmt.Sprintf("%s_%s.html", safePrefix, uniqueTimestamp())
+	name := fmt.Sprintf("%s_%s.%s", safePrefix, uniqueTimestamp(), ext)
 
 	return filepath.Join(reportsDir, name), nil
 }

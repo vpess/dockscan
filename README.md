@@ -9,6 +9,18 @@ Dockscan uses Docker to run the scans in isolated environments, ensuring that th
 
 <img src="readme-assets/menu.gif" alt="Demo" width="783" height="252">
 
+### Interactive menu shortcuts
+
+| Key | Action |
+| --- | --- |
+| `↑`/`↓`, `k`/`j`, `h`/`l` | Move the cursor |
+| `Enter` | Toggle the current scan or confirm the selection |
+| `s` / `t` / `z` | Toggle SonarQube / Trivy / Zap |
+| `2` | Select only SonarQube + Trivy and move the cursor to Confirm |
+| `q` | Exit without scanning |
+
+`q` also closes the container and compose service selection menus.
+
 ## Flag mode
 
 When you run `dockscan --help`, you will see the following usage information:
@@ -20,8 +32,8 @@ USAGE:
 
 OPTIONS:
   -c, --container string   Image of the targeted container (e.g., 'nginx:latest')
+                           Optional: uses docker-compose.yml in the current directory when omitted
   -s, --scan string        Scan type(s), comma-separated (sonar, trivy, zap, full)
-  -p, --parallel           Run multiple scans concurrently
   -q, --quiet              Run in quiet mode (no output)
   -h, --help               Show this help message
 
@@ -29,12 +41,14 @@ AVAILABLE SCANS:
   sonar      Static code analysis using SonarQube
   trivy      Vulnerability scan (Static Analysis) using Trivy
   zap        Web application security scan (DAST) using OWASP ZAP
-  full       Run all available scans sequentially
+  full       Run all available scans in parallel
 
 EXAMPLES:
   $ dockscan -c my_container -s trivy      # CLI modeflags
   $ dockscan -c my_container -s trivy,zap  # Multiple scans
-  $ dockscan -c my_container -s full -p    # All scans in parallel
+  $ dockscan -c my_container -s full       # All scans in parallel
+  $ dockscan -s trivy                      # Container resolved from docker-compose.yml
+  $ dockscan -s sonar                      # No container needed if ./sonar-project.properties exists
   $ dockscan                               # Interactive mode (menu)
 
 LEARN MORE:
@@ -43,16 +57,30 @@ LEARN MORE:
 
 ```
 
+### Using a compose file
+
+When `-c` is omitted in flag mode, Dockscan looks for a compose file in the
+current directory (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, or
+`docker-compose.yml`). Only services with a non-empty `ports` entry are
+considered, since Dockscan scans running containers:
+
+- A single eligible service is used automatically.
+- If the compose file declares more than one eligible service, Dockscan shows a
+  menu so you can choose which one to scan.
+- Services without `ports` (including script-only services) are ignored; `expose`
+  alone does not make a service eligible.
+- `container_name` is honored; otherwise the running container is matched by its
+  `com.docker.compose.service` label.
+- If no compose file is found, or no service has `ports` defined, the interactive
+  container menu is shown.
+
+`-c` always takes precedence over the compose file.
+
 ## Parallel scans
 
-When more than one scan is selected, Dockscan can run them concurrently (one
-goroutine per scan) to reduce total execution time. Parallel mode is opt-in:
+Selected scans always run concurrently (one goroutine per scan) to reduce total
+execution time. `-s full` expands into its three scans.
 
-- **CLI:** pass `--parallel` (or `-p`). Example: `dockscan -c app -s trivy,zap -p`.
-  Using `-s full -p` expands the full scan into its three scans running in parallel.
-- **Interactive:** after selecting two or more scans, you are asked whether to run
-  them in parallel or sequentially.
-- A single selected scan always runs sequentially, even with `-p`.
 - In non-TTY terminals, CI, or quiet mode (`-q`), the multi-line animated spinner
   falls back to serialized plain logs (quiet mode stays silent).
 
@@ -74,13 +102,18 @@ may need to be removed manually).
 Dockscan runs the following command to perform a quality and security code scan using SonarQube:
 
 ```docker
-docker run --rm \
-  -e SONAR_HOST_URL="host_address" \
-  -e SONAR_TOKEN="user_token" \
+docker run --name dockscan-sonar-<container>-<timestamp> \
   -v "project_dir:/usr/src" \
   sonarsource/sonar-scanner-cli:latest \
-  #other scan arguments are passed through sonar-project.properties.
+  -D<key>=<value> ...  # one per property in sonar-project.properties, except sonar.token
+                       # plus -Dsonar.qualitygate.wait=false, set by dockscan
 ```
+
+The scanner reads `sonar.host.url` and `sonar.token` from the mounted `sonar-project.properties`. No credentials are passed as environment variables or command-line arguments, so they do not appear in `docker inspect`.
+
+The scan has a 10-minute timeout, including the time spent waiting for the server. The container is removed when the scan ends, even on timeout or cancellation. The SonarQube CLI output is saved to `dockscan-reports/.sonar-scanner-<container>_<timestamp>.log`, and the scanner does not wait for the quality gate. Instead, Dockscan waits for the SonarQube server to finish processing the analysis by polling, then retrieves the quality gate status and issues for that analysis.
+
+No running container is required: when `dockscan` runs in a directory containing `sonar-project.properties`, `-s sonar` scans that directory directly (the interactive menu also offers "Current directory"). The reports and log then use the directory name instead of the container name (e.g. `sonar-issues-<directory>_<timestamp>.json`). Trivy and ZAP still require a running container.
 
 The project directory must have a file named `sonar-project.properties` with the following content:
 

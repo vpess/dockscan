@@ -11,39 +11,59 @@ import (
 )
 
 type Action struct {
-	Label   string
-	IsQuiet bool
-	Run     func(ctx context.Context, container docker.Container, prog ui.ProgressManager) error
+	Label string
+	Run   func(ctx context.Context, container docker.Container, prog ui.ProgressManager) error
 }
 
-func selectScans() ([]Action, bool) {
+func selectScans() []Action {
 	actions := []Action{
-		{Label: "🔬 Full scan", IsQuiet: false, Run: scan.RunFullScan},
-		{Label: "📊 SonarQube scan", IsQuiet: false, Run: scan.RunSonar},
-		{Label: "🕋 Trivy scan", IsQuiet: false, Run: scan.RunTrivy},
-		{Label: "⚡ Zap scan", IsQuiet: false, Run: scan.RunZap},
+		{Label: fullScanLabel},
+		{Label: "📊 SonarQube scan", Run: scan.RunSonar},
+		{Label: "🕋 Trivy scan", Run: scan.RunTrivy},
+		{Label: "⚡ Zap scan", Run: scan.RunZap},
 	}
 
 	if scanFlag != "" {
 		if queue := scansFromFlag(actions); len(queue) > 0 {
-			return queue, false
+			return queue
 		}
 		fmt.Fprintln(os.Stderr, "   Showing interactive menu.")
 	}
 
-	return interactiveScans(actions), true
+	return interactiveScans(actions)
 }
 
-func expandFullScanIfNeeded(actions []Action, wantParallel bool) []Action {
-	if !wantParallel || len(actions) != 1 || actions[0].Label != "🔬 Full scan" {
-		return actions
-	}
+const fullScanLabel = "🔬 Full scan"
 
+func fullScanMembers() []Action {
 	return []Action{
-		{Label: "📊 SonarQube scan", IsQuiet: false, Run: scan.RunSonar},
-		{Label: "🕋 Trivy scan", IsQuiet: false, Run: scan.RunTrivy},
-		{Label: "⚡ Zap scan", IsQuiet: false, Run: scan.RunZap},
+		{Label: "📊 SonarQube scan", Run: scan.RunSonar},
+		{Label: "🕋 Trivy scan", Run: scan.RunTrivy},
+		{Label: "⚡ Zap scan", Run: scan.RunZap},
 	}
+}
+
+// expandFullScanIfNeeded replaces the full scan entry by its member scans,
+// skipping scans that were already selected.
+func expandFullScanIfNeeded(actions []Action) []Action {
+	seen := make(map[string]bool)
+	var out []Action
+	add := func(a Action) {
+		if !seen[a.Label] {
+			seen[a.Label] = true
+			out = append(out, a)
+		}
+	}
+	for _, a := range actions {
+		if a.Label != fullScanLabel {
+			add(a)
+			continue
+		}
+		for _, m := range fullScanMembers() {
+			add(m)
+		}
+	}
+	return out
 }
 
 func scansFromFlag(actions []Action) []Action {
@@ -68,6 +88,15 @@ func scansFromFlag(actions []Action) []Action {
 	return queue
 }
 
+func scanMenuShortcuts() map[rune]ui.MenuShortcut {
+	return map[rune]ui.MenuShortcut{
+		's': {Indices: []int{1}},
+		't': {Indices: []int{2}},
+		'z': {Indices: []int{3}},
+		'2': {Indices: []int{1, 2}, Exclusive: true, MoveToConfirm: true},
+	}
+}
+
 func interactiveScans(actions []Action) []Action {
 	labels := []string{
 		actions[0].Label,
@@ -81,7 +110,7 @@ func interactiveScans(actions []Action) []Action {
 	// Group: full scan (index 0) is the head that toggles the following scans.
 	groups := [][]int{{0, 1, 2, 3}}
 
-	selected, _ := ui.MultiSelectMenu("🔎 Select scans (use ↓/↑ to navigate, Enter to toggle)", labels, 4, 5, groups)
+	selected, _ := ui.MultiSelectMenu("🔎 Select scans (↑/↓ or j/k move, Enter toggle, s/t/z scans, 2 = Sonar+Trivy, q quit)", labels, 4, 5, groups, scanMenuShortcuts())
 
 	if len(selected) == 0 {
 		fmt.Fprintln(os.Stderr, "⚠️  No scan selected.")

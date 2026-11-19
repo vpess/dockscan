@@ -12,19 +12,41 @@ import (
 	"strings"
 )
 
-type QualityGateError struct {
-	Output []byte
-}
-
-func (e *QualityGateError) Error() string {
-	return "Quality Gate FAILED"
-}
-
 type Container struct {
-	Name      string
-	Port      string
-	Image     string
-	SourceDir string
+	Name              string
+	Port              string
+	Image             string
+	SourceDir         string
+	ComposeService    string
+	ComposeWorkingDir string
+}
+
+// Standalone reports whether the target is a project directory with no running container.
+func (c Container) Standalone() bool {
+	return c.Image == "" && c.SourceDir != ""
+}
+
+// DirectoryContainer builds a container-less target from a project directory.
+// The directory name takes the place of the container name (e.g. in report files).
+func DirectoryContainer(dir string) Container {
+	return Container{Name: SafeName(filepath.Base(dir)), SourceDir: dir}
+}
+
+var unsafeNameChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
+
+// SafeName makes a name usable in file names and Docker container names.
+func SafeName(name string) string {
+	name = strings.Trim(unsafeNameChars.ReplaceAllString(name, "-"), "-.")
+	if name == "" {
+		return "project"
+	}
+	return name
+}
+
+// HasSonarProperties reports whether dir contains sonar-project.properties.
+func HasSonarProperties(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, propsFileNameStr))
+	return err == nil && !info.IsDir()
 }
 
 var formatParamStr string = "--format"
@@ -52,11 +74,18 @@ func ContainerInfo(rawLine string) Container {
 		hostPort = match[1]
 	}
 
-	return Container{
+	container := Container{
 		Name:  name,
 		Image: image,
 		Port:  hostPort,
 	}
+	if len(parts) > 3 {
+		container.ComposeService = parts[3]
+	}
+	if len(parts) > 4 {
+		container.ComposeWorkingDir = parts[4]
+	}
+	return container
 }
 
 func ExecContext(ctx context.Context, args ...string) ([]byte, error) {
@@ -67,9 +96,6 @@ func ExecContext(ctx context.Context, args ...string) ([]byte, error) {
 
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			if exitErr.ExitCode() == 3 {
-				return output, &QualityGateError{Output: output}
-			}
 			stderr := strings.TrimRight(string(exitErr.Stderr), "\n")
 			if stderr != "" {
 				return output, fmt.Errorf("%s failed: %s: %w", command, stderr, err)
@@ -81,12 +107,43 @@ func ExecContext(ctx context.Context, args ...string) ([]byte, error) {
 	return output, nil
 }
 
+// ExecToFile runs docker with stdout and stderr written to logPath.
+func ExecToFile(ctx context.Context, logPath string, args ...string) error {
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		return err
+	}
+	defer logFile.Close()
+
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("docker %s failed: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+type exitCoder interface {
+	ExitCode() int
+}
+
+// ExitCode returns the exit code of a failed docker command, if err carries one.
+func ExitCode(err error) (int, bool) {
+	var ec exitCoder
+	if errors.As(err, &ec) {
+		return ec.ExitCode(), true
+	}
+	return 0, false
+}
+
 func Exec(args ...string) ([]byte, error) {
 	return ExecContext(context.Background(), args...)
 }
 
 func ListContainers() ([]Container, error) {
-	list, err := Exec("ps", formatParamStr, "{{.Names}}|{{.Ports}}|{{.Image}}")
+	format := `{{.Names}}|{{.Ports}}|{{.Image}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}`
+	list, err := Exec("ps", formatParamStr, format)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
@@ -105,6 +162,10 @@ func ListContainers() ([]Container, error) {
 }
 
 func GetContainerSourceDir(container Container) (string, error) {
+	if container.SourceDir != "" {
+		return container.SourceDir, nil
+	}
+
 	// 1. Try compose project working_dir label
 	out, err := Exec("inspect", container.Name, formatParamStr, "{{json .Config.Labels}}")
 	if err == nil {

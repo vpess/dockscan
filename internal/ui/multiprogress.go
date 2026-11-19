@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/briandowns/spinner"
 	"github.com/fatih/color"
@@ -20,10 +22,17 @@ const (
 	stateFailed
 )
 
+const (
+	timeLayout       = "15:04:05"
+	defaultTermWidth = 80
+)
+
 var (
 	yellow = color.New(color.FgYellow).SprintFunc()
 	green  = color.New(color.FgGreen).SprintFunc()
 	red    = color.New(color.FgRed).SprintFunc()
+
+	ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 )
 
 type line struct {
@@ -31,6 +40,7 @@ type line struct {
 	msg        string
 	state      int
 	spinnerIdx int
+	ts         time.Time
 }
 
 type MultiSpinner struct {
@@ -41,9 +51,12 @@ type MultiSpinner struct {
 	done     chan struct{}
 	stopOnce sync.Once
 	rendered bool
+	rows     int // terminal rows used by the last render, wrapped lines included
 	stopped  bool
 	isTTY    bool
 	quiet    bool
+	now      func() time.Time
+	width    func() int
 }
 
 type IndexedProgress struct {
@@ -52,12 +65,14 @@ type IndexedProgress struct {
 }
 
 func NewMultiSpinner(labels []string, quiet bool) *MultiSpinner {
+	now := time.Now
 	lines := make([]line, len(labels))
 	for i, label := range labels {
 		lines[i] = line{
 			label: label,
 			msg:   label + " running...",
 			state: stateRunning,
+			ts:    now(),
 		}
 	}
 
@@ -68,6 +83,8 @@ func NewMultiSpinner(labels []string, quiet bool) *MultiSpinner {
 		done:   make(chan struct{}),
 		isTTY:  term.IsTerminal(int(os.Stdout.Fd())),
 		quiet:  quiet,
+		now:    now,
+		width:  currentTermWidth,
 	}
 }
 
@@ -92,6 +109,7 @@ func (m *MultiSpinner) Start() {
 		return
 	}
 
+	fmt.Fprint(m.out, "\033[?25l")
 	m.mu.Lock()
 	m.renderLocked()
 	m.mu.Unlock()
@@ -116,12 +134,13 @@ func (m *MultiSpinner) SetRunning(idx int, msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.lines[idx].msg = msg
+	m.lines[idx].msg = normalizeMessage(msg)
 	m.lines[idx].state = stateRunning
+	m.lines[idx].ts = m.now()
 
 	if !m.isTTY || m.quiet {
 		if !m.quiet {
-			fmt.Fprintf(m.out, " %s\n", msg)
+			m.printEntry("", m.lines[idx].ts, m.lines[idx].msg)
 		}
 		return
 	}
@@ -140,7 +159,8 @@ func (m *MultiSpinner) setDone(idx int, finalMsg string, success bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.lines[idx].msg = sanitizeLine(finalMsg)
+	m.lines[idx].msg = normalizeMessage(finalMsg)
+	m.lines[idx].ts = m.now()
 	if success {
 		m.lines[idx].state = stateDone
 	} else {
@@ -149,7 +169,7 @@ func (m *MultiSpinner) setDone(idx int, finalMsg string, success bool) {
 
 	if !m.isTTY || m.quiet {
 		if !m.quiet {
-			fmt.Fprintf(m.out, " %s %s\n", m.stateMark(m.lines[idx].state), m.lines[idx].msg)
+			m.printEntry(m.stateMark(m.lines[idx].state), m.lines[idx].ts, m.lines[idx].msg)
 		}
 		return
 	}
@@ -169,6 +189,7 @@ func (m *MultiSpinner) Stop() {
 		m.stopped = true
 		m.renderLocked()
 		m.mu.Unlock()
+		fmt.Fprint(m.out, "\033[?25h")
 	})
 }
 
@@ -188,27 +209,88 @@ func (m *MultiSpinner) tick() {
 	m.renderLocked()
 }
 
+// renderLocked redraws the block in place. It rewinds by the physical rows of the
+// previous draw, so wrapped lines are erased too. The whole frame is built in memory
+// and written with a single call, so the terminal never shows a half-drawn block.
 func (m *MultiSpinner) renderLocked() {
+	var frame strings.Builder
 	if m.rendered {
-		fmt.Fprintf(m.out, "\033[%dA", len(m.lines))
+		fmt.Fprintf(&frame, "\033[%dA", m.rows)
 	}
+	frame.WriteString("\033[J")
 
+	width := m.width()
+	m.rows = 0
 	for i := range m.lines {
 		l := &m.lines[i]
-		fmt.Fprint(m.out, "\r\033[K ")
+		mark := m.stateMark(l.state)
 		if l.state == stateRunning {
-			fmt.Fprintf(m.out, "%s %s\n", yellow(string(spinner.CharSets[11][l.spinnerIdx])), l.msg)
-		} else {
-			fmt.Fprintf(m.out, "%s %s\n", m.stateMark(l.state), l.msg)
+			mark = yellow(string(spinner.CharSets[11][l.spinnerIdx]))
+		}
+		for _, text := range formatEntry(mark, l.ts, l.msg) {
+			frame.WriteString("\r\033[K" + text + "\n")
+			m.rows += physicalRows(visibleWidth(text), width)
 		}
 	}
 
+	io.WriteString(m.out, frame.String())
 	m.rendered = true
 }
 
-func sanitizeLine(msg string) string {
-	replacer := strings.NewReplacer("\n", " ", "\r", " ")
-	return strings.TrimSpace(replacer.Replace(msg))
+// printEntry writes one entry line by line for non-interactive output.
+func (m *MultiSpinner) printEntry(mark string, ts time.Time, msg string) {
+	for _, text := range formatEntry(mark, ts, msg) {
+		fmt.Fprintln(m.out, text)
+	}
+}
+
+// formatEntry lays out one progress entry as mark, time and message. Continuation
+// lines are indented to the message column and do not repeat the time.
+func formatEntry(mark string, ts time.Time, msg string) []string {
+	head := " "
+	if mark != "" {
+		head += mark + " "
+	}
+	head += "[" + ts.Format(timeLayout) + "] "
+	pad := strings.Repeat(" ", visibleWidth(head))
+
+	parts := strings.Split(msg, "\n")
+	out := make([]string, len(parts))
+	for i, part := range parts {
+		prefix := pad
+		if i == 0 {
+			prefix = head
+		}
+		out[i] = prefix + strings.TrimRight(part, "\r")
+	}
+	return out
+}
+
+// normalizeMessage keeps line breaks of multi-line messages; only trailing newlines are dropped.
+func normalizeMessage(msg string) string {
+	return strings.TrimRight(msg, "\r\n")
+}
+
+func visibleWidth(s string) int {
+	return utf8.RuneCountInString(ansiPattern.ReplaceAllString(s, ""))
+}
+
+func physicalRows(lineWidth, termWidth int) int {
+	if termWidth <= 0 {
+		termWidth = defaultTermWidth
+	}
+	if lineWidth <= 0 {
+		return 1
+	}
+	return (lineWidth + termWidth - 1) / termWidth
+}
+
+func currentTermWidth() int {
+	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil || width <= 0 {
+		return defaultTermWidth
+	}
+	return width
 }
 
 func (m *MultiSpinner) stateMark(state int) string {

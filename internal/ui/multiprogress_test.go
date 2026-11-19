@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMultiSpinnerConcurrent(t *testing.T) {
@@ -74,7 +75,7 @@ func TestIndexedProgressFailRendersCross(t *testing.T) {
 	}
 }
 
-func TestIndexedProgressFailCollapsesMultiline(t *testing.T) {
+func TestIndexedProgressFailKeepsLines(t *testing.T) {
 	var buf safeBuffer
 
 	ms := NewMultiSpinner([]string{"a"}, false)
@@ -88,12 +89,62 @@ func TestIndexedProgressFailCollapsesMultiline(t *testing.T) {
 
 	ms.Stop()
 
-	out := buf.String()
-	if !strings.Contains(out, "first line") || !strings.Contains(out, "second line") {
-		t.Fatalf("expected collapsed message in output, got %q", out)
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines, got %d: %q", len(lines), buf.String())
 	}
-	if strings.Contains(out, "first line\n") {
-		t.Fatalf("expected newline to be collapsed, got %q", out)
+	if !strings.HasSuffix(lines[0], "first line") {
+		t.Fatalf("unexpected first line %q", lines[0])
+	}
+	if !strings.HasSuffix(lines[1], "second line") || strings.HasPrefix(strings.TrimLeft(lines[1], " "), "[") {
+		t.Fatalf("expected indented continuation without timestamp, got %q", lines[1])
+	}
+}
+
+func TestTimestampIsTimeOnly(t *testing.T) {
+	var buf safeBuffer
+
+	ms := NewMultiSpinner([]string{"a"}, false)
+	ms.isTTY = false
+	ms.out = &buf
+	ms.now = func() time.Time { return time.Date(2026, 10, 27, 15, 42, 21, 0, time.UTC) }
+
+	ms.SetRunning(0, "a running...")
+	ms.SetDone(0, "a done", true)
+
+	out := buf.String()
+	if !strings.Contains(out, " [15:42:21] a running...") || !strings.Contains(out, "✔ [15:42:21] a done") {
+		t.Fatalf("expected hour-only timestamps, got %q", out)
+	}
+	if strings.Contains(out, "2026") {
+		t.Fatalf("date must not be printed, got %q", out)
+	}
+}
+
+func TestRedrawRewindsWrappedRows(t *testing.T) {
+	var buf safeBuffer
+
+	ms := NewMultiSpinner([]string{"a", "b"}, false)
+	ms.isTTY = true
+	ms.out = &buf
+	ms.now = func() time.Time { return time.Date(2026, 10, 27, 15, 42, 21, 0, time.UTC) }
+	ms.width = func() int { return 20 }
+
+	// " X [15:42:21] " is 14 columns; "a running..." is 12 columns: 26 columns = 2 rows at width 20.
+	ms.SetRunning(0, "a running...")
+	ms.SetRunning(1, "b running...")
+
+	// Redraw with a 64-column entry (4 rows) and the other entry at 2 rows: 6 rows total.
+	buf.Reset()
+	ms.SetDone(0, strings.Repeat("x", 50), true)
+	if !strings.HasPrefix(buf.String(), "\033[4A") {
+		t.Fatalf("expected rewind of 4 rows, got %q", buf.String())
+	}
+
+	buf.Reset()
+	ms.SetRunning(1, "b running...")
+	if !strings.HasPrefix(buf.String(), "\033[6A") {
+		t.Fatalf("expected rewind of 6 rows, got %q", buf.String())
 	}
 }
 
@@ -107,6 +158,12 @@ func (b *safeBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	b.buf = append(b.buf, p...)
 	return len(p), nil
+}
+
+func (b *safeBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = nil
 }
 
 func (b *safeBuffer) String() string {

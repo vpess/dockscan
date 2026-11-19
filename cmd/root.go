@@ -16,7 +16,6 @@ var (
 	containerFlag string
 	scanFlag      string
 	quietFlag     bool
-	parallelFlag  bool
 )
 
 func init() {
@@ -29,9 +28,6 @@ func init() {
 	flag.BoolVar(&quietFlag, "quiet", false, "Run in quiet mode (no output)")
 	flag.BoolVar(&quietFlag, "q", false, "Short for --quiet")
 
-	flag.BoolVar(&parallelFlag, "parallel", false, "Run multiple scans concurrently")
-	flag.BoolVar(&parallelFlag, "p", false, "Short for --parallel")
-
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "🐋 Dockscan - Container Security Scanner\n\n")
 
@@ -40,8 +36,8 @@ func init() {
 
 		fmt.Fprintf(os.Stderr, "OPTIONS:\n")
 		fmt.Fprintf(os.Stderr, "  -c, --container string   Image of the targeted container (e.g., 'nginx:latest')\n")
+		fmt.Fprintf(os.Stderr, "                           Optional: uses docker-compose.yml in the current directory when omitted\n")
 		fmt.Fprintf(os.Stderr, "  -s, --scan string        Scan type(s), comma-separated (sonar, trivy, zap, full)\n")
-		fmt.Fprintf(os.Stderr, "  -p, --parallel           Run multiple scans concurrently\n")
 		fmt.Fprintf(os.Stderr, "  -q, --quiet              Run in quiet mode (no output)\n")
 		fmt.Fprintf(os.Stderr, "  -h, --help               Show this help message\n\n")
 
@@ -49,30 +45,20 @@ func init() {
 		fmt.Fprintf(os.Stderr, "  sonar      Static code analysis using SonarQube\n")
 		fmt.Fprintf(os.Stderr, "  trivy      Vulnerability scan (Static Analysis) using Trivy\n")
 		fmt.Fprintf(os.Stderr, "  zap        Web application security scan (DAST) using OWASP ZAP\n")
-		fmt.Fprintf(os.Stderr, "  full       Run all available scans sequentially\n\n")
+		fmt.Fprintf(os.Stderr, "  full       Run all available scans in parallel\n\n")
 
 		fmt.Fprintf(os.Stderr, "EXAMPLES:\n")
 		fmt.Fprintf(os.Stderr, "  $ dockscan -c my_project -s trivy      # CLI modeflags\n")
 		fmt.Fprintf(os.Stderr, "  $ dockscan -c my_project -s trivy,zap  # Multiple scans\n")
-		fmt.Fprintf(os.Stderr, "  $ dockscan -c my_project -s full -p    # All scans in parallel\n")
+		fmt.Fprintf(os.Stderr, "  $ dockscan -c my_project -s full       # All scans in parallel\n")
+		fmt.Fprintf(os.Stderr, "  $ dockscan -s trivy                    # Container resolved from docker-compose.yml\n")
+		fmt.Fprintf(os.Stderr, "  $ dockscan -s sonar                    # No container needed if ./sonar-project.properties exists\n")
 		fmt.Fprintf(os.Stderr, "  $ dockscan                             # Interactive mode (menu)\n\n")
 
 		fmt.Fprintf(os.Stderr, "LEARN MORE:\n")
 		fmt.Fprintf(os.Stderr, "  Full documentation and source code available at:\n")
 		fmt.Fprintf(os.Stderr, "  https://github.com/vpess/dockscan\n\n")
 	}
-}
-
-func isFlagSet(names ...string) bool {
-	set := false
-	flag.Visit(func(f *flag.Flag) {
-		for _, n := range names {
-			if f.Name == n {
-				set = true
-			}
-		}
-	})
-	return set
 }
 
 func Root() {
@@ -86,44 +72,13 @@ func Root() {
 
 	container := selectContainer()
 
-	actions, isInteractive := selectScans()
-
-	wantParallel := parallelFlag
-	if len(actions) > 1 && !quietFlag && isInteractive && !isFlagSet("parallel", "p") {
-		choice, _ := ui.SelectMenu("⚡ Como executar os scans?", []string{"🚀 Em paralelo", "🐢 Sequencial"})
-		wantParallel = choice == 0
-	}
-
-	actions = expandFullScanIfNeeded(actions, wantParallel)
+	actions := selectScans()
+	actions = expandFullScanIfNeeded(actions)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	if wantParallel && len(actions) > 1 {
-		runScansConcurrent(ctx, container, actions)
-	} else {
-		runScansSequential(ctx, container, actions)
-	}
-}
-
-func runScansSequential(ctx context.Context, container docker.Container, actions []Action) {
-	var progress ui.ProgressManager
-
-	if quietFlag {
-		progress = &ui.QuietProgress{}
-	} else {
-		progress = ui.NewSpinnerProgress()
-	}
-
-	for _, action := range actions {
-		if !action.IsQuiet && !quietFlag {
-			fmt.Printf("%s on %s\n", action.Label, container.Name)
-		}
-
-		if err := action.Run(ctx, container, progress); err != nil && quietFlag {
-			fmt.Fprintf(os.Stderr, "\n%s\n", err)
-		}
-	}
+	runScansConcurrent(ctx, container, actions)
 }
 
 type scanResult struct {
@@ -134,9 +89,7 @@ type scanResult struct {
 func runScansConcurrent(ctx context.Context, container docker.Container, actions []Action) {
 	if !quietFlag {
 		for _, action := range actions {
-			if !action.IsQuiet {
-				fmt.Printf("%s on %s\n", action.Label, container.Name)
-			}
+			fmt.Printf("%s on %s\n", action.Label, container.Name)
 		}
 	}
 

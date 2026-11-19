@@ -1,9 +1,25 @@
 package ui
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
+
+	"github.com/chzyer/readline"
 )
+
+func TestQuitKeyStdin(t *testing.T) {
+	reader := quitKeyStdin{Reader: bytes.NewBufferString("jkq")}
+	buf := make([]byte, 3)
+
+	n, err := reader.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(buf[:n]), "jk\x03"; got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
 
 func menuFixture() ([]string, [][]int) {
 	options := []string{
@@ -97,6 +113,128 @@ func TestToggleGroup(t *testing.T) {
 		if selected[m] {
 			t.Fatalf("expected member %d to be unselected", m)
 		}
+	}
+}
+
+func newTestMenuState() *menuState {
+	options, groups := menuFixture()
+	return &menuState{
+		options:  options,
+		selected: make([]bool, len(options)),
+		doneIdx:  4,
+		exitIdx:  5,
+		groups:   groups,
+		shortcuts: map[rune]MenuShortcut{
+			's': {Indices: []int{1}},
+			't': {Indices: []int{2}},
+			'z': {Indices: []int{3}},
+			'2': {Indices: []int{1, 2}, Exclusive: true, MoveToConfirm: true},
+		},
+	}
+}
+
+func TestMenuStatePresetSelectsSonarAndTrivy(t *testing.T) {
+	state := newTestMenuState()
+	state.selected[3] = true
+	state.order = []int{3}
+
+	state.handleKey('2')
+
+	if state.cursor != state.doneIdx {
+		t.Fatalf("expected cursor on Confirm (%d), got %d", state.doneIdx, state.cursor)
+	}
+	wantSelected := []bool{false, true, true, false, false, false}
+	if !reflect.DeepEqual(state.selected, wantSelected) {
+		t.Fatalf("expected only Sonar and Trivy selected, got %v", state.selected)
+	}
+	if !reflect.DeepEqual(state.order, []int{1, 2}) {
+		t.Fatalf("expected selection order [1 2], got %v", state.order)
+	}
+	if state.done {
+		t.Fatal("preset must not confirm the scan")
+	}
+}
+
+func TestMenuStateScanShortcutsToggleWithoutMoving(t *testing.T) {
+	state := newTestMenuState()
+	state.cursor = 3
+
+	state.handleKey('s')
+	state.handleKey('t')
+	state.handleKey('z')
+
+	if !state.selected[1] || !state.selected[2] || !state.selected[3] {
+		t.Fatalf("expected all scan shortcuts to select their scans, got %v", state.selected)
+	}
+	if state.cursor != 3 {
+		t.Fatalf("expected cursor to stay at 3, got %d", state.cursor)
+	}
+
+	state.handleKey('t')
+	if state.selected[2] {
+		t.Fatal("expected 't' to toggle Trivy off")
+	}
+}
+
+func TestMenuStateVimNavigation(t *testing.T) {
+	state := newTestMenuState()
+
+	state.handleKey('j')
+	state.handleKey('l')
+	if state.cursor != 2 {
+		t.Fatalf("expected cursor at 2 after j/l, got %d", state.cursor)
+	}
+
+	state.handleKey('k')
+	state.handleKey('h')
+	if state.cursor != 0 {
+		t.Fatalf("expected cursor at 0 after k/h, got %d", state.cursor)
+	}
+
+	state.handleKey('h')
+	if state.cursor != 0 {
+		t.Fatalf("expected cursor to stay at 0, got %d", state.cursor)
+	}
+
+	for i := 0; i < len(state.options)+2; i++ {
+		state.handleKey('j')
+	}
+	if state.cursor != len(state.options)-1 {
+		t.Fatalf("expected cursor to stop at the last item, got %d", state.cursor)
+	}
+}
+
+func TestMenuStateEnterOnGroupSelectsAllAndMovesToConfirm(t *testing.T) {
+	state := newTestMenuState()
+
+	state.handleKey(readline.CharEnter)
+	if !reflect.DeepEqual(state.order, []int{1, 2, 3}) {
+		t.Fatalf("expected group members in order, got %v", state.order)
+	}
+	if state.cursor != state.doneIdx {
+		t.Fatalf("expected cursor on Confirm, got %d", state.cursor)
+	}
+
+	state.cursor = 0
+	state.handleKey(readline.CharEnter)
+	if len(state.order) != 0 {
+		t.Fatalf("expected group to be unchecked, got %v", state.order)
+	}
+}
+
+func TestMenuStateEnterConfirmsAndQuit(t *testing.T) {
+	state := newTestMenuState()
+	state.cursor = state.doneIdx
+
+	state.handleKey(readline.CharEnter)
+	if !state.done {
+		t.Fatal("expected Enter on Confirm to finish the menu")
+	}
+
+	state = newTestMenuState()
+	state.handleKey('q')
+	if !state.quit || state.done {
+		t.Fatalf("expected q to quit without confirming, got done=%v quit=%v", state.done, state.quit)
 	}
 }
 
