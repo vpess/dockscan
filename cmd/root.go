@@ -35,7 +35,7 @@ func init() {
 		fmt.Fprintf(os.Stderr, "  dockscan [flags]\n\n")
 
 		fmt.Fprintf(os.Stderr, "OPTIONS:\n")
-		fmt.Fprintf(os.Stderr, "  -c, --container string   Image of the targeted container (e.g., 'nginx:latest')\n")
+		fmt.Fprintf(os.Stderr, "  -c, --container string   Container (running or stopped) or image to scan (e.g., 'nginx:latest')\n")
 		fmt.Fprintf(os.Stderr, "                           Optional: uses docker-compose.yml in the current directory when omitted\n")
 		fmt.Fprintf(os.Stderr, "  -s, --scan string        Scan type(s), comma-separated (sonar, trivy, zap, full)\n")
 		fmt.Fprintf(os.Stderr, "  -q, --quiet              Run in quiet mode (no output)\n")
@@ -52,6 +52,8 @@ func init() {
 		fmt.Fprintf(os.Stderr, "  $ dockscan -c my_project -s trivy,zap  # Multiple scans\n")
 		fmt.Fprintf(os.Stderr, "  $ dockscan -c my_project -s full       # All scans in parallel\n")
 		fmt.Fprintf(os.Stderr, "  $ dockscan -s trivy                    # Container resolved from docker-compose.yml\n")
+		fmt.Fprintf(os.Stderr, "  $ dockscan -s trivy                    # Builds ./Dockerfile if present, no container needed\n")
+		fmt.Fprintf(os.Stderr, "  $ dockscan -c nginx:latest -s trivy    # Image without a container\n")
 		fmt.Fprintf(os.Stderr, "  $ dockscan -s sonar                    # No container needed if ./sonar-project.properties exists\n")
 		fmt.Fprintf(os.Stderr, "  $ dockscan                             # Interactive mode (menu)\n\n")
 
@@ -73,12 +75,40 @@ func Root() {
 	container := selectContainer()
 
 	actions := selectScans()
-	actions = expandFullScanIfNeeded(actions)
+	actions = skipUnavailableScans(container, expandFullScanIfNeeded(actions), hasFullScan(actions))
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	runScansConcurrent(ctx, container, actions)
+}
+
+func hasFullScan(actions []Action) bool {
+	for _, a := range actions {
+		if a.Label == fullScanLabel {
+			return true
+		}
+	}
+	return false
+}
+
+// skipUnavailableScans drops the ZAP scan that a full scan would add for a target
+// that is not a running container.
+func skipUnavailableScans(container docker.Container, actions []Action, fromFull bool) []Action {
+	if !fromFull || container.Running {
+		return actions
+	}
+	var out []Action
+	for _, a := range actions {
+		if a.Label == zapScanLabel {
+			if !quietFlag {
+				fmt.Fprintf(os.Stderr, "ℹ️  Skipping %s: it requires a running container.\n", a.Label)
+			}
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 type scanResult struct {

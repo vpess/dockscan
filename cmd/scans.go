@@ -33,7 +33,10 @@ func selectScans() []Action {
 	return interactiveScans(actions)
 }
 
-const fullScanLabel = "🔬 Full scan"
+const (
+	fullScanLabel = "🔬 Full scan"
+	zapScanLabel  = "⚡ Zap scan"
+)
 
 func fullScanMembers() []Action {
 	return []Action{

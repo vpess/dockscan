@@ -59,5 +59,13 @@ func ScanTimedOut(scan string, timeout time.Duration) error {
 }
 
 func ContainerRequired(scan string) error {
-	return fmt.Errorf("%s scan requires a running container (only the SonarQube scan works from a project directory)", scan)
+	return fmt.Errorf("%s scan requires a running container", scan)
+}
+
+func ImageRequired(scan string) error {
+	return fmt.Errorf("%s scan requires an image, a container, or a Dockerfile in the current directory", scan)
+}
+
+func ImageBuildFailed(err error) error {
+	return fmt.Errorf("docker build failed: %w", err)
 }

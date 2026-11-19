@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"dockscan/internal/docker"
 	"reflect"
 	"testing"
 )
@@ -100,14 +101,54 @@ func TestScansFromFlag(t *testing.T) {
 	}
 }
 
-func TestOnlySonarRequested(t *testing.T) {
-	defer func(old string) { scanFlag = old }(scanFlag)
-
-	cases := map[string]bool{"sonar": true, "Sonar, sonar": true, "": false, "sonar,trivy": false, "full": false}
-	for flagValue, want := range cases {
-		scanFlag = flagValue
-		if got := onlySonarRequested(); got != want {
-			t.Errorf("scan=%q: expected %v, got %v", flagValue, want, got)
+func TestScansServedByDirectory(t *testing.T) {
+	cases := []struct {
+		scans         string
+		props, docker bool
+		want          bool
+	}{
+		{"sonar", true, false, true},
+		{"sonar", false, true, false},
+		{"trivy", false, true, true},
+		{"trivy", true, false, false},
+		{"Sonar, trivy", true, true, true},
+		{"sonar,zap", true, true, false},
+		{"full", true, false, true},
+		{"", true, true, false},
+	}
+	for _, c := range cases {
+		if got := scansServedByDirectory(c.scans, c.props, c.docker); got != c.want {
+			t.Errorf("%q props=%v dockerfile=%v: expected %v, got %v", c.scans, c.props, c.docker, c.want, got)
 		}
+	}
+}
+
+func TestResolveContainerFlag(t *testing.T) {
+	containers := []docker.Container{
+		{Name: "web", Image: "nginx:latest", Running: true},
+		{Name: "old", Image: "app:1", Running: false},
+	}
+	never := func(string) bool { return false }
+
+	if got := resolveContainerFlag("old", containers, never); got.Name != "old" || got.Running {
+		t.Errorf("expected stopped container, got %+v", got)
+	}
+	got := resolveContainerFlag("nginx:alpine", containers, never)
+	if got.Image != "nginx:alpine" || got.Name != "nginx-alpine" || got.Running {
+		t.Errorf("expected image-only target, got %+v", got)
+	}
+}
+
+func TestSkipUnavailableScans(t *testing.T) {
+	actions := []Action{{Label: "📊 SonarQube scan"}, {Label: zapScanLabel}}
+
+	if got := skipUnavailableScans(docker.Container{}, actions, true); len(got) != 1 {
+		t.Errorf("zap must be skipped for non-running target from full, got %+v", got)
+	}
+	if got := skipUnavailableScans(docker.Container{}, actions, false); len(got) != 2 {
+		t.Errorf("explicit zap must be kept, got %+v", got)
+	}
+	if got := skipUnavailableScans(docker.Container{Running: true}, actions, true); len(got) != 2 {
+		t.Errorf("zap must run for running container, got %+v", got)
 	}
 }

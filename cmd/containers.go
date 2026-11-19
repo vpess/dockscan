@@ -11,13 +11,16 @@ import (
 
 func selectContainer() docker.Container {
 	cwd, _ := os.Getwd()
-	dirMode := cwd != "" && docker.HasSonarProperties(cwd)
+	hasProps := cwd != "" && docker.HasSonarProperties(cwd)
+	hasDockerfile := cwd != "" && docker.HasDockerfile(cwd)
+	dirMode := hasProps || hasDockerfile
 
-	if containerFlag == "" && dirMode && onlySonarRequested() {
+	if containerFlag == "" && dirMode && scansServedByDirectory(scanFlag, hasProps, hasDockerfile) {
 		return docker.DirectoryContainer(cwd)
 	}
 
-	containers, err := docker.ListContainers()
+	// With -c, stopped containers are accepted too.
+	containers, err := docker.ListContainers(containerFlag != "")
 	if err != nil {
 		if dirMode && containerFlag == "" {
 			return directoryOrExit(cwd, err)
@@ -28,7 +31,7 @@ func selectContainer() docker.Container {
 	}
 
 	if containerFlag != "" {
-		return containerFromFlag(containers)
+		return resolveContainerFlag(containerFlag, containers, docker.ImageExists)
 	}
 
 	if scanFlag != "" {
@@ -38,23 +41,25 @@ func selectContainer() docker.Container {
 	}
 
 	if dirMode {
-		return interactiveContainerSelectionWithDir(containers, cwd)
+		return interactiveContainerSelectionWithDir(containers, cwd, hasProps, hasDockerfile)
 	}
 	return interactiveContainerSelection(containers)
 }
 
-// onlySonarRequested reports whether --scan asks for the SonarQube scan alone.
-func onlySonarRequested() bool {
-	if scanFlag == "" {
-		return false
-	}
+// scansServedByDirectory reports whether every scan in the --scan value can run from the
+// current directory: sonar needs sonar-project.properties and trivy needs a Dockerfile.
+func scansServedByDirectory(scans string, hasProps, hasDockerfile bool) bool {
 	found := false
-	for _, part := range strings.Split(scanFlag, ",") {
+	for _, part := range strings.Split(scans, ",") {
 		name := strings.ToLower(strings.TrimSpace(part))
 		if name == "" {
 			continue
 		}
-		if name != "sonar" {
+		switch {
+		case name == "sonar" && hasProps:
+		case name == "trivy" && hasDockerfile:
+		case name == "full":
+		default:
 			return false
 		}
 		found = true
@@ -65,21 +70,26 @@ func onlySonarRequested() bool {
 // directoryOrExit falls back to the project directory when Docker cannot list containers.
 func directoryOrExit(cwd string, listErr error) docker.Container {
 	fmt.Fprintf(os.Stderr, "⚠️  %v\n", listErr)
-	fmt.Fprintf(os.Stderr, "   Using the current directory (%s); only the SonarQube scan is available.\n", filepath.Base(cwd))
+	fmt.Fprintf(os.Stderr, "   Using the current directory (%s); SonarQube and Trivy (Dockerfile) are available.\n", filepath.Base(cwd))
 	return docker.DirectoryContainer(cwd)
 }
 
-func containerFromFlag(containers []docker.Container) docker.Container {
+// resolveContainerFlag resolves -c as a container (running or stopped) and, failing that,
+// as an image, which Trivy can scan without a container (pulling it when needed).
+func resolveContainerFlag(value string, containers []docker.Container, imageExists func(string) bool) docker.Container {
 	for _, container := range containers {
-		if container.Name == containerFlag {
+		if container.Name == value {
+			if !container.Running && !quietFlag {
+				fmt.Fprintf(os.Stderr, "ℹ️  Container '%s' is not running: ZAP is unavailable.\n", value)
+			}
 			return container
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "⚠️  Container '%s' not found.\n", containerFlag)
-	printAvailableContainers(containers)
-	os.Exit(1)
-	return docker.Container{}
+	if !quietFlag && !imageExists(value) {
+		fmt.Fprintf(os.Stderr, "ℹ️  '%s' is not a known container or local image; Trivy will try to pull it as an image.\n", value)
+	}
+	return docker.ImageContainer(value)
 }
 
 // containerFromCompose resolves the container from a compose file in the
@@ -169,8 +179,15 @@ func interactiveContainerSelection(containers []docker.Container) docker.Contain
 	return containers[idx]
 }
 
-func interactiveContainerSelectionWithDir(containers []docker.Container, cwd string) docker.Container {
-	dirOption := fmt.Sprintf("📁 Current directory (%s) - SonarQube only, no container", filepath.Base(cwd))
+func interactiveContainerSelectionWithDir(containers []docker.Container, cwd string, hasProps, hasDockerfile bool) docker.Container {
+	var enabled []string
+	if hasProps {
+		enabled = append(enabled, "SonarQube")
+	}
+	if hasDockerfile {
+		enabled = append(enabled, "Trivy (builds the Dockerfile)")
+	}
+	dirOption := fmt.Sprintf("📁 Current directory (%s) - %s, no container", filepath.Base(cwd), strings.Join(enabled, " + "))
 	options := []string{dirOption}
 	for _, info := range containers {
 		options = append(options, fmt.Sprintf("%s (Port: %s, Image: %s)", info.Name, info.Port, info.Image))

@@ -36,3 +36,15 @@ func TestExitCode(t *testing.T) {
 		t.Fatal("expected no exit code for plain error")
 	}
 }
+
+func TestContainerInfoState(t *testing.T) {
+	if c := ContainerInfo("a||img|s|/d|exited"); c.Running {
+		t.Fatalf("exited container must not be running: %+v", c)
+	}
+	if c := ContainerInfo("a||img|s|/d|running"); !c.Running {
+		t.Fatalf("running container expected: %+v", c)
+	}
+	if c := ContainerInfo("a||img"); !c.Running {
+		t.Fatalf("lines without state are running containers: %+v", c)
+	}
+}

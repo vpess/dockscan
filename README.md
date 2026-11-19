@@ -48,6 +48,9 @@ EXAMPLES:
   $ dockscan -c my_container -s trivy,zap  # Multiple scans
   $ dockscan -c my_container -s full       # All scans in parallel
   $ dockscan -s trivy                      # Container resolved from docker-compose.yml
+  $ dockscan -s trivy                      # Dockerfile in the current directory: builds, scans, removes the image
+  $ dockscan -c stopped_container -s trivy # Stopped containers are accepted
+  $ dockscan -c nginx:latest -s trivy      # Image without a container
   $ dockscan -s sonar                      # No container needed if ./sonar-project.properties exists
   $ dockscan                               # Interactive mode (menu)
 
@@ -113,7 +116,7 @@ The scanner reads `sonar.host.url` and `sonar.token` from the mounted `sonar-pro
 
 The scan has a 10-minute timeout, including the time spent waiting for the server. The container is removed when the scan ends, even on timeout or cancellation. The SonarQube CLI output is saved to `dockscan-reports/.sonar-scanner-<container>_<timestamp>.log`, and the scanner does not wait for the quality gate. Instead, Dockscan waits for the SonarQube server to finish processing the analysis by polling, then retrieves the quality gate status and issues for that analysis.
 
-No running container is required: when `dockscan` runs in a directory containing `sonar-project.properties`, `-s sonar` scans that directory directly (the interactive menu also offers "Current directory"). The reports and log then use the directory name instead of the container name (e.g. `sonar-issues-<directory>_<timestamp>.json`). Trivy and ZAP still require a running container.
+No running container is required: when `dockscan` runs in a directory containing `sonar-project.properties`, `-s sonar` scans that directory directly (the interactive menu also offers "Current directory"). The reports and log then use the directory name instead of the container name (e.g. `sonar-issues-<directory>_<timestamp>.json`). Trivy (via Dockerfile or image) does not need one either; ZAP does.
 
 The project directory must have a file named `sonar-project.properties` with the following content:
 
@@ -147,6 +150,10 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:lates
 ```
 
 More details about Trivy can be found in its [official documentation](https://trivy.dev/docs/latest/references/configuration/cli/trivy/).
+
+### Without a running container
+
+Trivy only needs an image. With `-c`, the value can be a running or stopped container, or an image name (local, or pulled by Trivy). When `dockscan -s trivy` runs in a directory with a `Dockerfile` (and no `-c`), the image is built from it (log in `dockscan-reports/.docker-build-<directory>_<timestamp>.log`), scanned, and removed when the scan ends, even on failure or Ctrl+C. ZAP still requires a running container; in a `full` scan without one, ZAP is skipped.
 
 ## ⚡ OWASP ZAP
 

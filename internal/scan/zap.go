@@ -10,7 +10,7 @@ import (
 )
 
 func RunZap(ctx context.Context, container docker.Container, prog ui.ProgressManager) error {
-	if container.Standalone() {
+	if !container.Running {
 		err := ContainerRequired(ScanZap)
 		prog.Fail(err.Error())
 		return err
