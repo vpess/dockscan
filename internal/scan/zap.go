@@ -1,28 +1,38 @@
 package scan
 
 import (
+	"context"
 	"dockscan/internal/docker"
 	"dockscan/internal/report"
 	"dockscan/internal/ui"
 	"fmt"
 	"os"
-	"strings"
 )
 
-func RunZap(container docker.Container, prog ui.ProgressManager) error {
+func RunZap(ctx context.Context, container docker.Container, prog ui.ProgressManager) error {
+	if !container.Running {
+		err := ContainerRequired(ScanZap)
+		prog.Fail(err.Error())
+		return err
+	}
+
 	wd, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("Failed to get current working directory: %w", err)
+		scanErr := ScanFailed(ScanZap, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	reportFile, err := report.NewReportFile("zap-report-" + container.Name)
 	if err != nil {
-		return err
+		scanErr := ReportCreateFailed(ScanZap, err)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	prog.Start("Zap scan running at http://localhost:" + container.Port + "...")
 
-	_, err = docker.Exec(
+	_, err = docker.ExecContext(ctx,
 		"run", "--rm",
 		"-v", fmt.Sprintf("%s:/zap/wrk/:rw", wd),
 		"--network=host",
@@ -31,19 +41,31 @@ func RunZap(container docker.Container, prog ui.ProgressManager) error {
 		"-t", fmt.Sprintf("http://localhost:%s", container.Port),
 		"-r", reportFile,
 	)
-	if err != nil {
-		if strings.Contains(err.Error(), "exit status 2") {
-			// Exit code 2 is expected when vulnerabilities are found
-		} else {
-			return fmt.Errorf("\nFailed to run ZAP: %w", err)
-		}
+	if err := InterpretZapExit(container, err); err != nil {
+		prog.Fail(err.Error())
+		return err
 	}
 
 	if _, err := os.Stat(reportFile); err != nil {
-		return fmt.Errorf("Error: Zap report not found at %s", reportFile)
+		scanErr := ReportMissing(ScanZap, reportFile, "http://localhost:"+container.Port)
+		prog.Fail(scanErr.Error())
+		return scanErr
 	}
 
 	prog.Stop(fmt.Sprintf("Zap report created: %s\n", reportFile))
 
 	return nil
+}
+
+// InterpretZapExit maps the zap-full-scan exit code to a result. 1 (FAIL) and 2
+// (WARN) mean alerts were found and the report exists, so they are not errors.
+// Any other code is a ZAP execution failure.
+func InterpretZapExit(container docker.Container, err error) error {
+	if err == nil {
+		return nil
+	}
+	if code, ok := docker.ExitCode(err); ok && (code == 1 || code == 2) {
+		return nil
+	}
+	return ScanFailedForTarget(ScanZap, container.Name, container.Port, err)
 }
